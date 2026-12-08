@@ -392,20 +392,39 @@ button {
   margin: 0;
 }
 .toast {
+  /* Aviso discreto: la franja no recibe toques (solo la nota), así nunca
+     bloquea las pestañas, los ajustes ni el botón grande. */
   position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(448px, calc(100% - 24px));
+  left: 0;
+  right: 0;
   bottom: calc(124px + env(safe-area-inset-bottom));
   z-index: 30;
-  background: #fff6ee;
-  color: #1a0c08;
-  padding: 12px 14px;
   display: flex;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+.toast-note {
+  pointer-events: auto;
+  display: inline-flex;
   align-items: center;
-  box-shadow: var(--shadow);
+  gap: 12px;
+  max-width: 100%;
+  background: rgba(38, 31, 26, 0.96);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 0.86rem;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+}
+.toast-undo {
+  color: #ffc7a8;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 0.86rem;
+  min-height: 32px;
+  padding: 0 2px;
 }
 .intensity { margin-top: 8px; }
 .sources { color: var(--muted); font-size: 0.86rem; }
@@ -418,3 +437,6 @@ button {
 @media (prefers-reduced-motion: reduce) {
   .big.is-on { animation: none; }
 }
+.sound-test { margin: 4px 0 10px; }
+.sound-test .ghost { min-height: 48px; }
+.sound-test .muted { margin: 8px 2px 0; font-size: 0.86rem; }

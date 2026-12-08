@@ -338,9 +338,8 @@
         (d.waterColor === "green" || d.waterColor === "brown" || d.waterColor === "bloody" || d.waterSmell === "foul" ? '<p class="cord-now">Ese líquido es para ir ya. Toca el botón de abajo.</p>' : '') +
         '</div>';
     }
-    var bleeding = d.bleeding !== null || false;
     var bleedBox = "";
-    if (documentPressed("bleeding") || d.bleeding) {
+    if (d.bleeding) {
       bleedBox = '<div class="expander"><div class="choice-grid">' +
         choice("symptom-set", "bleeding", "show", "Solo manchado, o moco con un poco de sangre", d.bleeding) +
         choice("symptom-set", "bleeding", "heavy", "Como una regla, o empapa una toalla", d.bleeding) +
@@ -500,7 +499,8 @@
       '<div class="field"><label>Médico o clínica</label><input data-field="doctor" value="' + esc(state.settings.doctorName) + '" placeholder="Nombre"></div>' +
       '<div class="field"><label>Teléfono para el botón Llamar</label><input data-field="phone" inputmode="tel" value="' + esc(state.settings.doctorPhone) + '" placeholder="Ej. 601 555 1234"></div>' +
       toggleRow("sound", "Sonido de la alerta") +
-      toggleRow("vibrate", "Vibración, si el teléfono la permite") +
+      '<div class="sound-test"><button class="ghost" data-act="test-sound">Probar sonido</button><p class="muted" id="sound-test-note">Toca «Probar sonido» para oír la alerta. Sube el volumen del iPhone con los botones laterales. Si el iPhone está en modo silencio, puede que no suene: quita el silencio con el interruptor lateral o en el Centro de control.</p></div>' +
+      toggleRow("vibrate", "Vibración (Android; el iPhone no la permite en la web)") +
       toggleRow("wake", "Mantener la pantalla encendida") +
       toggleRow("breathe", "Guía breve de respiración durante la contracción") +
       '<details ' + (ui.testOpen ? "open" : "") + '><summary>Modo prueba</summary><p class="muted">Mete contracciones falsas para ver la alerta. Bórralas antes del parto de verdad.</p><div class="choice-grid"><button class="choice" id="sim-511" data-act="sim-511">Simular 5-1-1 y disparar la alerta</button><button class="choice" id="sim-approach" data-act="sim-approach">Simular «se está acercando»</button><button class="choice" id="sim-sample" data-act="sim-sample">Llenar un ejemplo</button><button class="choice" data-act="sim-clear">Borrar simulación</button></div></details>' +
@@ -535,8 +535,8 @@
 
   function toastHtml() {
     if (!ui.toast) return "";
-    var undo = ui.toast.undo ? '<button data-act="undo">Deshacer</button>' : "";
-    return '<div class="toast" role="status"><span>' + esc(ui.toast.text) + '</span>' + undo + '</div>';
+    var undo = ui.toast.undo ? '<button class="toast-undo" data-act="undo">Deshacer</button>' : "";
+    return '<div class="toast" role="status"><div class="toast-note"><span>' + esc(ui.toast.text) + '</span>' + undo + '</div></div>';
   }
 
   function demoBanner() {
@@ -642,45 +642,157 @@
     syncAlert(status);
   }
 
-  function unlockAudio() {
+  // --- Sonido -------------------------------------------------------------
+  // iOS solo deja sonar audio si el AudioContext se crea/reanuda dentro de un
+  // toque del usuario. Guardamos un único contexto, lo "desbloqueamos" con un
+  // buffer silencioso en el primer toque y esperamos a resume() antes de
+  // programar los pitidos (si no, quedan programados en el pasado y no suenan).
+  var audioUnlocked = false;
+  var silentLoop = null;
+
+  function preferPlaybackSession() {
+    // Safari 16.4+: "playback" hace que el audio web suene aunque el iPhone
+    // esté en modo silencio. Donde no existe, no pasa nada.
+    try {
+      if (navigator.audioSession && navigator.audioSession.type !== "playback") {
+        navigator.audioSession.type = "playback";
+      }
+    } catch (e) { /* no soportado */ }
+  }
+
+  function getAudioContext() {
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
-    if (!audioCtx) audioCtx = new AC();
-    if (audioCtx.state === "suspended") audioCtx.resume();
+    if (!audioCtx) {
+      try { audioCtx = new AC(); } catch (e) { return null; }
+    }
     return audioCtx;
   }
 
-  function beep(freq, at, dur) {
+  function playSilentBuffer(ctx) {
+    try {
+      var buf = ctx.createBuffer(1, 1, 22050);
+      var src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch (e) { /* ignore */ }
+  }
+
+  function unlockAudio() {
+    preferPlaybackSession();
+    var ctx = getAudioContext();
+    if (!ctx) return Promise.resolve(null);
+    var resumed = Promise.resolve();
+    if (ctx.state !== "running" && ctx.state !== "closed") {
+      try { resumed = Promise.resolve(ctx.resume()); } catch (e) { /* ignore */ }
+    }
+    if (!audioUnlocked) {
+      audioUnlocked = true;
+      playSilentBuffer(ctx);
+      startSilentLoop();
+    }
+    return resumed.then(function () { return ctx; }, function () { return ctx; });
+  }
+
+  // Respaldo para iPhone viejos sin Audio Session API: un <audio> en bucle con
+  // silencio hace que iOS trate la página como "reproducción" y no la silencie
+  // con el interruptor lateral. Se arranca dentro del primer toque.
+  function silentWavUrl() {
+    var sampleRate = 8000;
+    var samples = 800; // 0,1 s
+    var bytes = 44 + samples * 2;
+    var buf = new ArrayBuffer(bytes);
+    var v = new DataView(buf);
+    function str(off, t) { for (var i = 0; i < t.length; i++) v.setUint8(off + i, t.charCodeAt(i)); }
+    str(0, "RIFF"); v.setUint32(4, bytes - 8, true); str(8, "WAVE");
+    str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, "data"); v.setUint32(40, samples * 2, true);
+    var bin = "";
+    var u8 = new Uint8Array(buf);
+    for (var i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+    return "data:audio/wav;base64," + btoa(bin);
+  }
+
+  function startSilentLoop() {
+    if (silentLoop || typeof Audio === "undefined") return;
+    try {
+      silentLoop = new Audio(silentWavUrl());
+      silentLoop.loop = true;
+      silentLoop.setAttribute("playsinline", "");
+      silentLoop.volume = 0.01;
+      var p = silentLoop.play();
+      if (p && p.catch) p.catch(function () { silentLoop = null; });
+    } catch (e) { silentLoop = null; }
+  }
+
+  function beep(freq, at, dur, peak) {
     if (!audioCtx) return;
+    var level = peak || 0.9;
     var osc = audioCtx.createOscillator();
+    var overtone = audioCtx.createOscillator();
     var gain = audioCtx.createGain();
-    osc.type = "sine";
+    osc.type = "triangle";
     osc.frequency.value = freq;
+    overtone.type = "sine";
+    overtone.frequency.value = freq * 2;
+    var overtoneGain = audioCtx.createGain();
+    overtoneGain.gain.value = 0.35;
     gain.gain.setValueAtTime(0.0001, at);
-    gain.gain.exponentialRampToValueAtTime(0.2, at + 0.02);
+    gain.gain.exponentialRampToValueAtTime(level, at + 0.015);
+    gain.gain.setValueAtTime(level, at + Math.max(0.02, dur - 0.05));
     gain.gain.exponentialRampToValueAtTime(0.0001, at + dur);
     osc.connect(gain);
+    overtone.connect(overtoneGain);
+    overtoneGain.connect(gain);
     gain.connect(audioCtx.destination);
     osc.start(at);
+    overtone.start(at);
     osc.stop(at + dur + 0.02);
+    overtone.stop(at + dur + 0.02);
+  }
+
+  function schedulePattern(alarm) {
+    var t = audioCtx.currentTime + 0.05;
+    if (alarm) {
+      // Cinco pitidos fuertes, ~2,4 s en total.
+      beep(880, t, 0.32);
+      beep(880, t + 0.42, 0.32);
+      beep(1175, t + 0.84, 0.32);
+      beep(880, t + 1.26, 0.32);
+      beep(1175, t + 1.68, 0.7);
+    } else {
+      beep(660, t, 0.25, 0.7);
+      beep(880, t + 0.32, 0.35, 0.7);
+    }
+  }
+
+  function playPattern(alarm) {
+    return unlockAudio().then(function (ctx) {
+      if (!ctx) return false;
+      if (ctx.state !== "running") {
+        // Reintento: algunos iPhone dejan el contexto "interrupted".
+        try {
+          return Promise.resolve(ctx.resume()).then(function () {
+            if (ctx.state !== "running") return false;
+            schedulePattern(alarm);
+            return true;
+          }, function () { return false; });
+        } catch (e) { return false; }
+      }
+      schedulePattern(alarm);
+      return true;
+    }).catch(function () { return false; });
   }
 
   function ring(alarm) {
     try {
-      if (state.settings.sound) {
-        unlockAudio();
-        if (audioCtx) {
-          var t = audioCtx.currentTime + 0.02;
-          if (alarm) {
-            beep(740, t, 0.18);
-            beep(740, t + 0.3, 0.18);
-            beep(880, t + 0.62, 0.36);
-          } else beep(523, t, 0.2);
-        }
-      }
+      if (state.settings.sound) playPattern(alarm);
     } catch (e) { /* autoplay */ }
     if (alarm && state.settings.vibrate && navigator.vibrate) {
-      try { navigator.vibrate([260, 120, 260, 120, 420]); } catch (e) { /* iOS */ }
+      // iPhone no tiene navigator.vibrate: se ignora sin error.
+      try { navigator.vibrate([400, 150, 400, 150, 700]); } catch (e) { /* iOS */ }
     }
   }
 
@@ -720,7 +832,7 @@
     toastTimer = setTimeout(function () {
       ui.toast = null;
       render();
-    }, 6000);
+    }, 4000);
     render();
   }
 
@@ -832,6 +944,21 @@
       state.settings[key] = !state.settings[key];
       persist();
       render();
+      return;
+    }
+    if (act === "test-sound") {
+      var note = document.getElementById("sound-test-note");
+      if (!state.settings.sound) {
+        if (note) note.textContent = "El sonido de la alerta está apagado. Actívalo arriba y vuelve a probar.";
+        return;
+      }
+      playPattern(true).then(function (ok) {
+        var n = document.getElementById("sound-test-note");
+        if (!n) return;
+        n.textContent = ok
+          ? "Sonó la alerta. ¿No la oíste? Sube el volumen del iPhone y revisa que no esté en modo silencio (interruptor lateral o Centro de control)."
+          : "El teléfono no dejó reproducir el sonido. Toca la pantalla una vez y vuelve a probar; sube el volumen y revisa el modo silencio.";
+      });
       return;
     }
     if (act === "silence") {
@@ -1155,7 +1282,27 @@
   function registerSW() {
     if (!("serviceWorker" in navigator)) return;
     if (location.protocol === "file:") return;
-    navigator.serviceWorker.register("./sw.js").catch(function () {});
+    var reloading = false;
+    navigator.serviceWorker.addEventListener("controllerchange", function () {
+      // Una versión nueva tomó el control. El service worker nuevo ya recarga
+      // las ventanas abiertas al activarse; esto es solo un respaldo, y nunca
+      // recarga dos veces en la misma sesión (evita bucles).
+      try {
+        if (sessionStorage.getItem("olivia-sw-reloaded") === "1") return;
+      } catch (e) { /* ignore */ }
+      if (reloading) return;
+      if (getOpen() || ui.settings) {
+        // No interrumpir una contracción en curso ni los ajustes abiertos:
+        // la versión nueva se usa la próxima vez que se abra la app.
+        return;
+      }
+      reloading = true;
+      try { sessionStorage.setItem("olivia-sw-reloaded", "1"); } catch (e) { /* ignore */ }
+      location.reload();
+    });
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(function (reg) {
+      if (reg && reg.update) reg.update().catch(function () {});
+    }).catch(function () {});
   }
 
   function start() {
